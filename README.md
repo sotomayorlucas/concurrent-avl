@@ -1,4 +1,9 @@
-# concurrent_avl&lt;K, V&gt; — Bronson optimistic AVL in C++23
+# concurrent-avl
+
+`pavl::concurrent_avl<K, V>` — Bronson optimistic AVL in C++23.
+
+> **Status: experimental.** Concurrent use can hang; see
+> [Known limitations](#known-limitations).
 
 Header-only template implementation of a practical lock-free-for-reads,
 fine-grained-locking-for-writes concurrent AVL tree.
@@ -49,7 +54,7 @@ bool gone     = t.remove(42);              // logical remove + maybe-unlink
 bool present  = t.contains(7);
 std::optional<std::string> v = t.get(7);
 
-// Best-effort snapshot iteration in ascending key order.
+// Best-effort iteration (not a snapshot) in ascending key order.
 t.for_each([](const int64_t& k, const std::string& v) {
     std::cout << k << " -> " << v << "\n";
 });
@@ -76,13 +81,12 @@ doesn't block writers).
   `remove`** — linearisable. The store that publishes the new node
   (or assigns the value, or sets `is_routing = true`) is the
   linearisation point.
-- **`range_for_each`, `for_each`** — *best-effort snapshot*. Any key
-  that is continuously live for the entire call is visited exactly
-  once. A key that flickers (insert+remove during the call) may be
-  visited 0 or 1 times. A node rotated through our recursion may be
-  visited 0 or 2 times in the pathological case. Each emitted
-  `(key, value)` pair was a real, live pair at *some* moment during
-  the call — no torn reads, no values from routing or unlinked nodes.
+- **`range_for_each`, `for_each`** — *best-effort, not a snapshot*. The
+  walk does not validate against concurrent rotations, so while writers
+  are active a key may be missed or visited twice, even if it is live
+  for the entire call. On a quiesced tree every live key is visited
+  exactly once, in ascending order. Each emitted value is copied under
+  the node's lock, so there are no torn reads.
 
 The visitor for `range_for_each` and `for_each` runs **outside** any
 node lock, so it can call back into the tree (`contains`, `get`,
@@ -133,12 +137,11 @@ costs more than the extra parallelism buys.
 
 ## Known limitations
 
-- A residual rebalance-retry livelock can be hit by the Fase 1a
-  concurrent stress tests (`insert_visible_after_return`,
-  `concurrent_insert_remove_mix`) under sustained high-contention
-  scheduling. On a quiet 4-core box the suite passes cleanly; under
-  rapid back-to-back runs it can hang in ~50% of cases. Single-
-  threaded usage and the Fase 5 iteration path are not affected.
+- **Concurrent use can hang.** Repeated runs of the test suite on a
+  4-core box hung in roughly half of the runs or more, in several
+  different multi-threaded tests. A hung process keeps one core busy
+  and does not recover. The root cause has not been identified. Do not
+  use this in production until it is fixed.
 
 ## License
 
