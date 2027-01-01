@@ -1,0 +1,511 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[spanish,es-noshorthands,es-tabla]{babel}
+\usepackage{lmodern,microtype,amsmath,amssymb}
+\usepackage[margin=2.4cm]{geometry}
+\usepackage{booktabs,tabularx,array,enumitem,caption,float}
+\usepackage{xcolor,listings,tikz}
+\usepackage[most]{tcolorbox}
+\usetikzlibrary{positioning,arrows.meta,calc,fit,backgrounds,shapes.geometric}
+\usepackage{fancyhdr}
+\usepackage[hidelinks]{hyperref}
+\hypersetup{pdftitle={concurrent-avl: arquitectura de la estructura de datos},pdflang={es}}
+
+\definecolor{tinta}{HTML}{1F2A37}
+\definecolor{azul}{HTML}{1D5FA8}
+\definecolor{azulc}{HTML}{E3EDF8}
+\definecolor{naranja}{HTML}{B4500B}
+\definecolor{naranjac}{HTML}{FCEBDD}
+\definecolor{verde}{HTML}{1E6B47}
+\definecolor{verdec}{HTML}{E2F2EA}
+\definecolor{gris}{HTML}{6B7280}
+\definecolor{grisc}{HTML}{F3F4F6}
+
+\color{tinta}
+\pagestyle{fancy}\fancyhf{}
+\fancyhead[L]{\small\color{gris}concurrent-avl}
+\fancyhead[R]{\small\color{gris}\nouppercase{\leftmark}}
+\fancyfoot[C]{\small\thepage}
+\renewcommand{\headrulewidth}{0.3pt}
+\setlength{\headheight}{14pt}
+\setlength{\parindent}{0pt}\setlength{\parskip}{6pt}
+\captionsetup{font=small,labelfont={bf,color=azul}}
+\setlist{itemsep=2pt,topsep=2pt}
+
+\lstset{language=C++,basicstyle=\ttfamily\small,keywordstyle=\color{azul}\bfseries,
+  commentstyle=\color{verde}\itshape,backgroundcolor=\color{grisc},frame=single,
+  rulecolor=\color{grisc},framesep=6pt,xleftmargin=8pt,xrightmargin=8pt,
+  columns=fullflexible,keepspaces=true,showstringspaces=false,breaklines=true,
+  morekeywords={retry},
+  literate={á}{{\'a}}1 {é}{{\'e}}1 {í}{{\'i}}1 {ó}{{\'o}}1 {ú}{{\'u}}1 {ñ}{{\~n}}1}
+\newcommand{\code}[1]{\texttt{#1}}
+
+\newtcolorbox{idea}[1][Idea clave]{enhanced,colback=azulc,colframe=azul,
+  boxrule=0pt,leftrule=3pt,arc=0pt,title={#1},coltitle=azul,fonttitle=\bfseries,
+  attach title to upper={\par\smallskip}}
+\newtcolorbox{ojo}[1][Atención]{enhanced,colback=naranjac,colframe=naranja,
+  boxrule=0pt,leftrule=3pt,arc=0pt,title={#1},coltitle=naranja,fonttitle=\bfseries,
+  attach title to upper={\par\smallskip}}
+
+\tikzset{
+  nodo/.style={circle,draw=azul,fill=azulc,thick,minimum size=8.5mm,inner sep=0pt,font=\small\bfseries},
+  activo/.style={nodo,draw=naranja,fill=naranjac},
+  ruta/.style={nodo,draw=gris,fill=white,dashed,text=gris},
+  centinela/.style={draw=gris,fill=grisc,thick,rounded corners=2pt,font=\small\ttfamily,inner sep=4pt},
+  sub/.style={isosceles triangle,isosceles triangle apex angle=60,shape border rotate=90,draw=gris,fill=grisc,minimum size=8mm,inner sep=1pt,font=\small},
+  ar/.style={thick,draw=tinta},
+  fl/.style={-{Stealth[length=2.4mm]},thick},
+  caja/.style={draw=azul,fill=azulc,thick,rounded corners=3pt,align=center,font=\small,inner sep=6pt},
+}
+
+\usepackage{tocloft}\setlength{\cftsecnumwidth}{2.1em}\setlength{\cftsubsecindent}{2.1em}\setlength{\cftsubsecnumwidth}{2.9em}\setlength{\cftbeforesecskip}{5pt}
+\begin{document}
+
+\begin{titlepage}
+\vspace*{2.2cm}
+{\color{azul}\rule{3cm}{3pt}}\par\bigskip
+{\Huge\bfseries concurrent-avl\par}\medskip
+{\LARGE Arquitectura de la estructura de datos\par}\bigskip
+{\large\color{gris}Cómo muchos hilos pueden leer y modificar a la vez un mismo árbol balanceado, explicado paso a paso\par}
+\vspace{1.6cm}
+\begin{center}
+\begin{tikzpicture}[level distance=13mm,
+ level 1/.style={sibling distance=52mm},level 2/.style={sibling distance=26mm},level 3/.style={sibling distance=14mm}]
+\node[centinela](h){holder\_};
+\node[nodo,below=7mm of h](r){40}
+ child[ar]{node[nodo](a){20} child{node[nodo](c){10}} child{node[nodo](d){30}}}
+ child[ar]{node[nodo](b){60} child{node[nodo](e){50}} child{node[activo](f){70} child[missing] child{node[nodo](g){80}}}};
+\draw[ar](h)--(r);
+\draw[fl,azul](-3.9,-.3) node[above,font=\small]{lector: busca 10}  to[out=-90,in=150](a);
+\draw[fl,azul](3.9,-.3) node[above,font=\small]{lector: busca 60} to[out=-90,in=30](b);
+\node[font=\small,naranja,right=3mm of f,align=left]{escritor:\\inserta 80\\(lock en 70)};
+\end{tikzpicture}
+\end{center}
+\vfill
+\begin{ojo}[Estado del proyecto: experimental]
+El diseño que se explica aquí es el de Bronson et al. La implementación actual (commit \code{c951dee}) tiene dos errores de concurrencia conocidos. La sección~\ref{sec:casos} los usa como caso de estudio. Hasta que se corrijan, el árbol no debe usarse con varios hilos en producción.
+\end{ojo}
+\end{titlepage}
+
+\tableofcontents
+\vspace{6mm}
+\begin{idea}[Cómo leer este documento]
+Las secciones \ref{sec:avl} y \ref{sec:problema} plantean el problema y solo requieren saber qué es un árbol binario. Las secciones \ref{sec:nodo} a \ref{sec:ebr} explican una pieza del diseño cada una. La sección~\ref{sec:casos} muestra qué pasa cuando una de esas piezas falla. Al final hay ejercicios con respuestas y un glosario.
+\end{idea}
+\newpage
+
+\section{El mapa completo}
+
+\code{pavl::concurrent\_avl<K,V>} es un diccionario ordenado: asocia claves con valores y mantiene las claves en orden. Por dentro es \emph{un solo} árbol AVL que comparten todos los hilos. No hay un lock global ni se reparten las claves entre varios árboles.
+
+\begin{figure}[H]\centering
+\begin{tikzpicture}[node distance=5mm]
+\node[caja,minimum width=14.2cm](api){\textbf{API pública}\\ \code{contains · get · insert · try\_insert · try\_emplace · remove · for\_each}};
+\node[caja,below=of api.south west,anchor=north west,minimum width=4.4cm,minimum height=17mm](lec){\textbf{Descenso optimista}\\sin tomar locks,\\valida versiones};
+\node[caja,right=5mm of lec,minimum width=4.4cm,minimum height=17mm,draw=naranja,fill=naranjac](esc){\textbf{Escritura local}\\lock solo en los\\nodos que cambian};
+\node[caja,right=5mm of esc,minimum width=4.4cm,minimum height=17mm,draw=naranja,fill=naranjac](reb){\textbf{Rebalanceo}\\sube hacia la raíz\\y rota};
+\node[caja,below=of lec.south west,anchor=north west,minimum width=14.2cm,fill=grisc,draw=gris](nod){\textbf{Nodo}: clave, valor, hijos, padre, altura, \code{changeOVL} (versión), \code{lock}};
+\node[caja,below=of nod,minimum width=14.2cm,draw=verde,fill=verdec](ebr){\textbf{Reclamación por épocas (EBR)}: decide cuándo es seguro liberar memoria};
+\end{tikzpicture}
+\caption{Las capas de la estructura. Las operaciones se apoyan en los nodos, y los nodos, en EBR.}
+\end{figure}
+
+El diseño se resume en tres decisiones:
+
+\begin{enumerate}
+\item \textbf{Leer sin lock, pero comprobar.} El lector avanza sin bloquear a nadie. Cada nodo lleva un número de versión que delata si cambió mientras se lo miraba.
+\item \textbf{Bloquear poco.} Un escritor toma el lock de uno a cuatro nodos, nunca el del árbol entero.
+\item \textbf{Posponer lo difícil.} Borrar un nodo con dos hijos y liberar memoria son operaciones delicadas, así que se aplazan hasta que sean sencillas y seguras.
+\end{enumerate}
+
+\section{Repaso: qué es un AVL}\label{sec:avl}
+
+En un \textbf{árbol binario de búsqueda}, todo lo que está a la izquierda de un nodo es menor que él y todo lo que está a la derecha es mayor. Para buscar se baja desde la raíz eligiendo un lado en cada paso. El costo es la altura del árbol.
+
+El peligro es que se degenere. Si se insertan 10, 20, 30, \dots\ en orden, queda una lista y buscar cuesta $O(n)$. Un \textbf{AVL} lo evita con una regla. Para cada nodo se define
+\[ \text{balance}(n) = \text{altura}(\text{derecho}) - \text{altura}(\text{izquierdo}) \]
+y se exige que valga $-1$, $0$ o $1$. Con eso la altura nunca supera aproximadamente $1{,}44\log_2 n$: un millón de claves caben en menos de 30 niveles.
+
+Cuando una inserción o un borrado rompe la regla, se repara con una \textbf{rotación}, que reacomoda unos pocos punteros y conserva el orden.
+
+\begin{figure}[H]\centering
+\begin{tikzpicture}[level distance=12mm,level 1/.style={sibling distance=22mm},level 2/.style={sibling distance=16mm}]
+\node[activo](n){n} child[ar]{node[sub]{A}} child[ar]{node[nodo]{y} child{node[sub]{B}} child{node[sub]{C}}};
+\begin{scope}[xshift=7.6cm]
+\node[nodo](y){y} child[ar]{node[activo]{n} child{node[sub]{A}} child{node[sub]{B}}} child[ar]{node[sub]{C}};
+\end{scope}
+\draw[fl,azul](2.7,-1.1)--node[above,font=\small]{rotar izquierda}(5.3,-1.1);
+\end{tikzpicture}
+\caption{Rotación a la izquierda. El orden $A<n<B<y<C$ es el mismo antes y después. Solo cambia de padre el subárbol $B$.}\label{fig:rot}
+\end{figure}
+
+Hay cuatro casos, según hacia dónde se incline el nodo $n$ y su hijo más alto $y$:
+
+\begin{center}
+\small\begin{tabular}{@{}llll@{}}\toprule
+$n$ cargado a & $y$ cargado a & Arreglo & Ejemplo\\\midrule
+la derecha & derecha o parejo & rotar $n$ a la izquierda & 10, 20, 30\\
+la derecha & la izquierda & rotar $y$ a la derecha, luego $n$ a la izquierda & 10, 30, 20\\
+la izquierda & izquierda o parejo & rotar $n$ a la derecha & 30, 20, 10\\
+la izquierda & la derecha & rotar $y$ a la izquierda, luego $n$ a la derecha & 30, 10, 20\\\bottomrule
+\end{tabular}
+\end{center}
+
+\section{El problema: un lector perdido}\label{sec:problema}
+
+Con un solo hilo, todo lo anterior alcanza. Con varios aparece un problema sutil: \textbf{el árbol puede cambiar debajo de los pies de quien lo recorre}.
+
+Supongamos que el hilo L busca la clave \textbf{50} y ya llegó al nodo 20. Justo antes de que lea el hijo derecho, el hilo E rota ese nodo.
+
+\begin{figure}[H]\centering
+\begin{tikzpicture}[level distance=12mm,level 1/.style={sibling distance=30mm},level 2/.style={sibling distance=16mm},level 3/.style={sibling distance=14mm}]
+\node[activo](n){20} child[ar]{node[nodo]{10}} child[ar]{node[nodo]{40} child{node[nodo]{30}} child{node[nodo]{50} child[missing] child{node[nodo]{60}}}};
+\node[above=1mm of n,font=\small,naranja]{L está aquí};
+\node[font=\small\bfseries] at (0,-4.4){Antes: 50 está bajo 20};
+\begin{scope}[xshift=8.4cm]
+\node[nodo](y){40} child[ar]{node[activo](m){20} child{node[nodo]{10}} child{node[nodo](t){30}}} child[ar]{node[nodo]{50} child[missing] child{node[nodo]{60}}};
+\node[left=1mm of m,font=\small,naranja]{L};
+\draw[fl,naranja,dashed](m) to[bend left=35](t);
+\node[font=\small\bfseries] at (0,-4.4){Después: 50 ya no está bajo 20};
+\end{scope}
+\end{tikzpicture}
+\caption{L sigue por la derecha de 20, llega a 30, no encuentra nada más y concluye que 50 no existe. Es falso: 50 estuvo en el árbol todo el tiempo.}\label{fig:perdido}
+\end{figure}
+
+La observación central del algoritmo sale de esta figura. En una rotación, \textbf{el nodo que baja pierde parte de su territorio}: 20 cubría también las claves mayores que 40, y ya no. El nodo que sube, en cambio, gana territorio. El lector solo corre peligro si está parado en un nodo que bajó.
+
+La solución obvia es un lock para todo el árbol, pero entonces los lectores hacen fila aunque nadie escriba. Lo que se busca es que L \emph{se entere} de que el nodo cambió y vuelva a empezar.
+
+\section{Anatomía de un nodo}\label{sec:nodo}
+
+\begin{center}
+\begin{tabularx}{\textwidth}{@{}l>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X@{}}\toprule
+\textbf{Campo} & \textbf{Para qué sirve} & \textbf{Quién puede tocarlo}\\\midrule
+\code{key} & La clave; nunca cambia & Se lee libremente\\
+\code{value} & El valor asociado & Solo con el lock del nodo\\
+\code{left}, \code{right} & Los hijos & Se leen sin lock; se escriben con lock\\
+\code{parent} & Permite subir a rebalancear & Se lee sin lock; se escribe con locks de la operación\\
+\code{height} & Altura, para calcular el balance & Se lee sin lock; se escribe con lock\\
+\code{changeOVL} & Versión y estado del nodo & Se lee sin lock; se escribe con lock\\
+\code{is\_routing} & Marca de «borrado pero sigue como guía» & Se lee sin lock; se escribe con lock\\
+\code{needs\_rebalance} & Aviso de rotación pendiente & Cualquiera\\
+\code{lock} & Un \code{std::mutex} propio & Escritores, \code{get} y los recorridos\\\bottomrule
+\end{tabularx}
+\end{center}
+
+Los campos que se leen sin lock son \code{std::atomic}. El escritor publica con \code{release} y el lector consulta con \code{acquire}: si el lector ve el puntero a un nodo nuevo, ve también su contenido ya inicializado.
+
+\subsection{\code{changeOVL}: el sello de versión}
+
+Es un entero de 64 bits que combina tres banderas con un contador.
+
+\begin{figure}[H]\centering
+\begin{tikzpicture}[font=\small]
+\foreach \x/\t/\b/\c in {0/growing/63/naranjac,2.3/shrinking/62/naranjac,4.6/unlinked/61/grisc}{
+ \draw[thick,fill=\c](\x,0) rectangle ++(2.3,.9); \node at (\x+1.15,.45){\code{\t}}; \node[gris] at (\x+1.15,1.15){bit \b};}
+\draw[thick,fill=azulc](6.9,0) rectangle ++(7,.9); \node at (10.4,.45){contador de versión}; \node[gris] at (10.4,1.15){bits 60 a 0};
+\node[align=center,naranja] at (2.3,-.5){«estoy cambiando, esperá»};
+\node[align=center,gris] at (5.9,-1.05){«ya no estoy en el árbol»};\draw[gris](5.75,-.8)--(5.75,-.05);
+\node[align=center,azul] at (10.4,-.5){sube con cada cambio terminado};
+\end{tikzpicture}
+\caption{Distribución de bits de \code{changeOVL}.}
+\end{figure}
+
+El escritor enciende una bandera, hace el cambio y, al terminar, la apaga y suma uno al contador. Para el lector eso significa:
+
+\begin{itemize}
+\item si hay una bandera de cambio encendida, \textbf{espera} (cede el procesador y vuelve a mirar);
+\item si el número es distinto del que había anotado, el nodo \textbf{cambió}: vuelve a empezar;
+\item si está \code{unlinked}, el nodo \textbf{ya no pertenece} al árbol: vuelve a empezar.
+\end{itemize}
+
+\begin{idea}[Una analogía]
+Es como leer una página de un pizarrón compartido que tiene un número de edición en la esquina. Se anota el número, se lee y se vuelve a mirar el número. Si coincide, lo leído es coherente. Si no, se lee otra vez. Nadie tuvo que pedir permiso.
+\end{idea}
+
+\subsection{El nodo centinela \code{holder\_}}
+
+La raíz también puede rotar, y entonces «la raíz» pasa a ser otro nodo. Para no tratarla como caso especial, hay un nodo ficticio encima de ella: la raíz real es siempre \code{holder\_.right}. Así \emph{todo} nodo real tiene padre, y un cambio de raíz se detecta igual que cualquier otro, mirando la versión del padre.
+
+\section{Leer: el descenso optimista}\label{sec:leer}
+
+\code{contains} baja por el árbol llevando siempre un par: el nodo anterior y la versión que tenía cuando se lo validó. Para pasar de un padre $p$ a su hijo $n$:
+
+\begin{enumerate}
+\item leer el puntero al hijo $n$;
+\item leer la versión de $n$ y, si está cambiando, esperar;
+\item \textbf{volver a comprobar la versión de $p$}. Si cambió, reiniciar desde la raíz;
+\item recién ahora confiar en $n$ y comparar su clave.
+\end{enumerate}
+
+\begin{lstlisting}
+// Versión didáctica del protocolo correcto
+descend(p, pv, n, key):              // pv = versión anotada de p
+  loop:
+    if n == null:
+        return p.version == pv ? NOT_FOUND : retry
+    nv = n.version
+    if unlinked(nv): retry
+    if changing(nv): yield; continue
+    if p.version != pv: retry        // después de leer nv
+    if key == n.key:
+        return n.is_routing ? NOT_FOUND : FOUND
+    c = (key < n.key) ? n.left : n.right
+    if n.version != nv: retry
+    p, pv, n = n, nv, c              // avanzar un nivel
+\end{lstlisting}
+
+\begin{idea}[Por qué importa el orden del paso 3]
+Las dos comprobaciones se solapan, como al trepar sin soltar una mano antes de afirmar la otra. Cuando se confirma que $p$ no cambió, la versión $nv$ ya está anotada. Por eso, cualquier rotación posterior de $n$ hará que $nv$ deje de coincidir. Si se comprobara $p$ \emph{antes} de leer $nv$, quedaría un hueco entre ambas lecturas. En la sección~\ref{sec:casos} se ve qué pasa en ese hueco.
+\end{idea}
+
+En la figura~\ref{fig:perdido}, L habría anotado la versión de 20 antes de la rotación. Al releerla vería otro número y volvería a empezar, esta vez por el camino correcto.
+
+\paragraph{¿Y \code{get}?} Baja igual, pero al encontrar la clave toma un instante el lock de ese nodo para copiar el valor. Sin él podría leer un \code{std::string} a medio sobrescribir.
+
+\begin{ojo}[«Sin locks» no es lo mismo que \emph{lock-free}]
+\code{contains} no toma ningún mutex. Pero si un escritor queda suspendido en mitad de una rotación, el lector que llegue a ese nodo tiene que esperarlo. En sentido estricto, entonces, el algoritmo no es \emph{lock-free}.
+\end{ojo}
+
+\section{Insertar}
+
+Se baja con el mismo descenso optimista. Hay dos finales posibles.
+
+\textbf{La clave ya existe.} Se toma el lock de ese nodo, se confirma que su versión no cambió y se decide según la operación:
+
+\begin{center}
+\begin{tabular}{@{}lll@{}}\toprule
+Operación & Si la clave está viva & Si era un nodo de ruta\\\midrule
+\code{insert}, \code{insert\_or\_assign} & reemplaza el valor & lo reactiva\\
+\code{try\_insert}, \code{try\_emplace} & no toca nada y devuelve \code{false} & lo reactiva y devuelve \code{true}\\\bottomrule
+\end{tabular}
+\end{center}
+
+\textbf{Se llegó a un hueco.} El nodo nuevo se cuelga de $p$:
+
+\begin{figure}[H]\centering
+\begin{tikzpicture}[every node/.style={font=\small},p/.style={caja,minimum width=3.1cm,minimum height=17mm}]
+\node[p](a){\textbf{1. Bloquear}\\lock de $p$};
+\node[p,right=6mm of a](b){\textbf{2. Revalidar}\\versión intacta\\y hueco libre};
+\node[p,right=6mm of b,draw=naranja,fill=naranjac](c){\textbf{3. Publicar}\\\code{growing}, enlazar,\\versión $+1$};
+\node[p,right=6mm of c](d){\textbf{4. Soltar}\\y subir a\\rebalancear};
+\draw[fl](a)--(b);\draw[fl](b)--(c);\draw[fl](c)--(d);
+\draw[fl,naranja](b.south)--++(0,-.55)-|node[pos=.25,below]{si algo cambió: soltar y reintentar desde la raíz}(a.south);
+\end{tikzpicture}
+\caption{Publicación de un nodo nuevo. El lock se toma recién al final y sobre un solo nodo.}
+\end{figure}
+
+El paso 2 es imprescindible: entre que se vio el hueco y se obtuvo el lock, otro hilo pudo haberlo ocupado. Este patrón, \textbf{mirar sin lock, bloquear y volver a mirar}, se repite en todas las escrituras.
+
+\section{Rebalancear}\label{sec:rebalanceo}
+
+Después de insertar o desenganchar un nodo, el hilo sube por los punteros \code{parent}. En cada nodo recalcula la altura y, si el balance se salió de $[-1,1]$, rota.
+
+Una rotación simple modifica tres nodos: $n$, su hijo $y$ y el padre $p$, que debe apuntar a la nueva cima. La doble modifica además al nieto $z$. Hay que bloquearlos todos:
+
+\begin{center}
+\begin{tabular}{@{}lll@{}}\toprule
+Operación & Locks & Cuántos\\\midrule
+Insertar en un hueco & $p$ & 1\\
+Sobrescribir o marcar como borrado & $n$ & 1\\
+Desenganchar & $p$, $n$ y el hijo único, si lo hay & 2 o 3\\
+Rotación simple & $p$, $n$, $y$ & 3\\
+Rotación doble & $p$, $n$, $y$, $z$ & 4\\\bottomrule
+\end{tabular}
+\end{center}
+
+\paragraph{Evitar el abrazo mortal.} Si un hilo tiene $A$ y espera $B$ mientras otro tiene $B$ y espera $A$, ninguno avanza. Por eso los locks múltiples se piden con \code{std::lock}: toma uno, \emph{intenta} los demás y, si alguno está ocupado, suelta todo y vuelve a empezar. Nunca espera con un lock en la mano.
+
+Con los locks tomados, la rotación sigue tres pasos: encender \code{shrinking} en $p$, $n$ e $y$; mover los punteros y recalcular alturas; apagar las banderas y subir las versiones. Todo lector que haya pasado por esos nodos lo detectará.
+
+\begin{idea}[Balance relajado]
+Mientras hay escrituras en curso, el árbol puede estar desbalanceado por un momento. Si un hilo no logra rotar tras varios intentos, deja encendido \code{needs\_rebalance} y una inserción posterior que pase por ahí lo retoma. Esto afecta a la velocidad, no al resultado: las búsquedas dependen del orden de las claves, no del balance.
+\end{idea}
+
+\section{Borrar sin romper el camino}
+
+Una hoja se puede quitar sin más. Un nodo con un hijo se reemplaza por ese hijo. Pero si tiene dos, el algoritmo clásico trae a su sucesor desde otra parte del árbol, lo que obligaría a bloquear un camino largo.
+
+La alternativa es separar el borrado en dos etapas:
+
+\begin{enumerate}
+\item \textbf{Borrado lógico}: se marca \code{is\_routing}. La clave ya no existe para nadie, pero el nodo sigue ahí como \emph{cartel indicador} para llegar a sus hijos.
+\item \textbf{Borrado físico}: si tiene cero o un hijo, se lo desengancha. Si tiene dos, se queda como nodo de ruta.
+\end{enumerate}
+
+\begin{figure}[H]\centering
+\begin{tikzpicture}[level distance=12mm,level 1/.style={sibling distance=20mm}]
+\node[nodo](a){20} child[ar]{node[nodo]{10}} child[ar]{node[nodo]{30}};
+\node[font=\small] at (0,-2.1){estado inicial};
+\begin{scope}[xshift=5cm]\node[ruta]{20} child[ar]{node[nodo]{10}} child[ar]{node[nodo]{30}};
+\node[font=\small,align=center] at (0,-2.3){\code{remove(20)}\\dos hijos: queda de ruta};\end{scope}
+\begin{scope}[xshift=10cm]\node[ruta]{20} child[ar]{node[nodo]{10}} child[missing];
+\node[font=\small,align=center] at (0,-2.3){\code{remove(30)}\\hoja: se desengancha};\end{scope}
+\draw[fl,azul](1.7,-.5)--(3.3,-.5);\draw[fl,azul](6.7,-.5)--(8.3,-.5);
+\end{tikzpicture}
+\caption{El 20 borrado (línea punteada) sigue guiando las búsquedas. Si alguien vuelve a insertar 20, basta con reactivarlo.}
+\end{figure}
+
+El costo es memoria: pueden quedar nodos de ruta que no guardan ningún dato. En la implementación actual, el 20 de la última figura tampoco se retira aunque ya tenga un solo hijo, porque el desenganche solo se intenta al borrar esa misma clave.
+
+\section{Liberar memoria: las épocas}\label{sec:ebr}
+
+Ya desenganchado, ¿se puede hacer \code{delete} del nodo? Todavía no: un lector que llegó antes puede estar mirándolo. En Java lo resolvería el recolector de basura. En C++ hace falta otro mecanismo, y aquí se usa \textbf{EBR} (\emph{epoch-based reclamation}).
+
+\begin{itemize}
+\item Hay un contador global, la \textbf{época}.
+\item Cada operación anota al entrar la época vigente y, al salir, declara que ya no mira nada.
+\item Un nodo desenganchado va a una lista de espera, sellado con la época actual.
+\item La época avanza solo si todos los hilos activos ya anotaron la actual.
+\item Un nodo sellado en la época $E$ se libera cuando la global llega a $E+2$.
+\end{itemize}
+
+\begin{figure}[H]\centering
+\begin{tikzpicture}[font=\small,x=1cm,y=1cm]
+\fill[grisc](0,-2.6) rectangle (4.2,.1);\fill[azulc](4.2,-2.6) rectangle (8.4,.1);\fill[verdec](8.4,-2.6) rectangle (13,.1);
+\node at (2.1,.4){época 5};\node at (6.3,.4){época 6};\node at (10.7,.4){época 7};
+\node[left] at (0,-.6){Lector L};\node[left] at (0,-1.4){Escritor E};\node[left] at (0,-2.2){Nodo X};
+\draw[line width=5pt,azul](.8,-.6)--(6.7,-.6);\node[above,azul] at (3.6,-.55){L podría estar mirando X};
+\draw[line width=5pt,naranja](1.7,-1.4)--(3.1,-1.4);\node[right,naranja] at (3.2,-1.4){desengancha X};
+\draw[line width=5pt,gris](3.1,-2.2)--(9.2,-2.2);\node[above,tinta] at (4.85,-2.15){en espera (sello: 5)};
+\node[circle,fill=verde,inner sep=2.5pt] at (9.2,-2.2){};\node[right,verde] at (9.35,-2.2){\code{delete} seguro};
+\draw[dashed](6.7,-.6)--(6.7,-2.6);\node[below] at (6.7,-2.6){L sale; recién ahora la época puede pasar a 7};
+\end{tikzpicture}
+\caption{L entró en la época 5 y frena el paso de 6 a 7. Cuando se llega a 7 = 5 + 2, es imposible que alguien conserve un puntero a X.}
+\end{figure}
+
+La debilidad de EBR es la contracara de su sencillez: un hilo que se quede detenido \emph{dentro} de una operación impide liberar memoria a todos los demás.
+
+\section{La API y lo que promete}
+
+\begin{center}
+\begin{tabularx}{\textwidth}{@{}lll>{\raggedright\arraybackslash}X@{}}\toprule
+\textbf{Operación} & \textbf{Costo} & \textbf{Locks} & \textbf{Garantía del diseño}\\\midrule
+\code{contains(k)} & $O(\log n)$ & ninguno & Respuesta exacta en algún instante de la llamada\\
+\code{get(k)} & $O(\log n)$ & 1 breve & Igual, con copia íntegra del valor\\
+\code{insert}, \code{try\_insert}, \dots & $O(\log n)$ & 1 a 4 & Visible para todos al retornar\\
+\code{remove(k)} & $O(\log n)$ & 1 a 4 & Ausente para todos al retornar\\
+\code{size()} & $O(1)$ & ninguno & Aproximado si hay escrituras en curso\\
+\code{for\_each}, \code{range\_for\_each} & $O(n)$, $O(\log n + m)$ & 1 por nodo & Exacto solo si nadie escribe\\\bottomrule
+\end{tabularx}
+\end{center}
+
+Los costos suponen un árbol balanceado y sin reintentos; $m$ es la cantidad de nodos dentro del rango. La propiedad de las cuatro primeras filas se llama \textbf{linealizabilidad}: cada operación parece ocurrir de golpe en un único instante.
+
+\begin{ojo}[Los recorridos no son una foto]
+\code{for\_each} no comprueba versiones. Si otro hilo rota durante el recorrido, puede saltearse una clave o repetirla, incluso una que estuvo siempre en el árbol.
+\end{ojo}
+
+\begin{lstlisting}
+#include "concurrent_avl.hpp"
+
+pavl::concurrent_avl<int, std::string> t;
+t.insert(20, "veinte");
+t.try_insert(20, "otro");      // false: 20 ya estaba
+t.contains(20);                // true
+if (auto v = t.get(20)) std::cout << *v;
+t.remove(20);
+t.range_for_each(10, 30, [](const int& k, const std::string& v) { /* ... */ });
+\end{lstlisting}
+
+\section{Caso de estudio: dos errores reales}\label{sec:casos}
+
+Ambos errores están en el código actual. Son instructivos porque cada uno viola, por muy poco, una regla de las secciones anteriores.
+
+\subsection{El cuelgue: pedir dos veces el mismo lock}
+
+Antes de rotar $n$ hay que averiguar quiénes son $y$ (su hijo) y $p$ (su padre). El código los lee sin lock, uno después del otro:
+
+\begin{center}
+\begin{tabularx}{\textwidth}{@{}c>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X@{}}\toprule
+& \textbf{Hilo 1} & \textbf{Hilo 2}\\\midrule
+1 & lee $y$ = hijo derecho de 20 $\rightarrow$ \textbf{40} & \\
+2 & & rota: 40 sube y pasa a ser padre de 20\\
+3 & lee $p$ = padre de 20 $\rightarrow$ \textbf{40} & \\
+4 & \code{std::lock(40, 20, 40)} & \\\bottomrule
+\end{tabularx}
+\end{center}
+
+El mismo nodo aparece como hijo y como padre. \code{std::lock} toma el 40, intenta tomar el 40 otra vez, lo encuentra ocupado \emph{por él mismo}, suelta todo y reintenta. Para siempre. Eso explica el síntoma: un núcleo al 100\,\% que nunca se recupera. La validación posterior habría detectado el cambio, pero nunca llega a ejecutarse.
+
+\textbf{Arreglo}: comprobar que los nodos sean distintos antes de llamar a \code{std::lock} y, si no lo son, reintentar.
+
+\subsection{La clave invisible: validar demasiado pronto}
+
+El descenso actual comprueba la versión del padre \emph{antes} de leer la del hijo, y no después:
+
+\begin{center}
+\begin{tabularx}{\textwidth}{@{}c>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X@{}}\toprule
+& \textbf{Lector (busca 50)} & \textbf{Escritor}\\\midrule
+1 & comprueba al padre de 20: sin cambios & \\
+2 & & rota 20 hacia abajo y termina\\
+3 & lee la versión de 20: estable, pero \textbf{ya es la nueva} & \\
+4 & sigue bajando desde 20 y no encuentra 50 & \\\bottomrule
+\end{tabularx}
+\end{center}
+
+Es exactamente el lector perdido de la figura~\ref{fig:perdido}. Anotó la versión cuando el daño ya estaba hecho, así que todas las comprobaciones siguientes dan bien. Si quien desciende es un \code{insert}, puede crear la misma clave por segunda vez.
+
+\textbf{Arreglo}: volver a comprobar al padre después de leer la versión del hijo, el paso 3 de la sección~\ref{sec:leer}.
+
+\subsection{La evidencia}
+
+Se ejecutó muchas veces la suite de 37 pruebas en una máquina de 4 núcleos, con copias del código que incluían cada arreglo:
+
+\begin{center}
+\begin{tabular}{@{}lrrrrr@{}}\toprule
+Versión & Corridas & Cuelgues & Clave perdida & Desbalance & Recorrido\\
+& & & o duplicada & al final & incompleto\\\midrule
+Código actual & 20 & 7 & \multicolumn{3}{c}{\color{gris}no medido por separado}\\
+Con el primer arreglo & 300 & 0 & 11 & 16 & 18\\
+Con los dos arreglos & 300 & 0 & 0 & 4 & 22\\\bottomrule
+\end{tabular}
+\end{center}
+
+Cada celda cuenta corridas en las que apareció ese fallo; la suite sigue tras un fallo, así que una misma corrida podría contar en más de una columna. Además, una versión instrumentada detectó el lock repetido en 18 de 40 corridas.
+
+Cero fallos en 300 corridas es buena señal, no una demostración. Quedan dos limitaciones: algún desbalance residual, que afecta a la velocidad, y los recorridos sin validación.
+
+\begin{idea}[La lección]
+Los dos errores tienen la misma forma: \textbf{se leyeron dos datos en momentos distintos y se los trató como si fueran simultáneos}. Al revisar código concurrente, conviene preguntar en cada par de lecturas: ¿qué pasa si todo cambia justo en el medio?
+\end{idea}
+
+\section{Ejercicios}
+
+\begin{enumerate}
+\item Se insertan 30, 10 y 20, en ese orden. ¿Qué rotación hace falta y cuántos locks toma?
+\item En la figura~\ref{fig:rot}, un lector que busca una clave de $C$ está parado en $y$ cuando ocurre la rotación. ¿Corre peligro de perderse?
+\item ¿Por qué \code{contains} puede leer \code{key} sin lock, pero \code{get} necesita el lock para leer \code{value}?
+\item Un hilo entra en la época 8 y se queda dormido dentro de una operación. ¿Hasta qué valor puede llegar la época global?
+\item ¿Por qué no alcanza con ver que el hueco está vacío antes de tomar el lock de $p$?
+\end{enumerate}
+
+\begin{tcolorbox}[enhanced,breakable,colback=verdec,colframe=verde,boxrule=0pt,leftrule=3pt,arc=0pt,title=Respuestas,coltitle=verde,fonttitle=\bfseries,attach title to upper={\par\smallskip}]
+\begin{enumerate}
+\item Una doble: 10 a la izquierda y luego 30 a la derecha. Toma cuatro locks: el padre de 30 (\code{holder\_}), 30, 10 y 20. Queda 20 en la cima.
+\item No. $y$ sube y su territorio crece, así que $C$ sigue debajo. Esta implementación lo hará reintentar igual, porque no distingue entre subir y bajar. Es un reintento innecesario pero inofensivo.
+\item \code{key} no cambia nunca después de publicado el nodo. \code{value} puede estar siendo sobrescrito en ese mismo momento.
+\item Hasta 9. Puede pasar de 8 a 9 porque el hilo ya había anotado 8, pero no de 9 a 10, porque él sigue en 8.
+\item Porque otro hilo puede ocupar el hueco, o una rotación puede mover $p$, entre la mirada y el lock. Sin revalidar se pisaría el nodo ajeno o se colgaría la clave en el lugar equivocado.
+\end{enumerate}
+\end{tcolorbox}
+
+\section{Glosario}
+
+\begin{description}[style=nextline,leftmargin=0pt,font=\normalfont\bfseries\color{azul}]
+\item[Abrazo mortal (\emph{deadlock})] Varios hilos se esperan mutuamente y ninguno puede avanzar.
+\item[Descenso optimista] Avanzar suponiendo que nadie interfiere y comprobarlo después, en lugar de bloquear antes.
+\item[EBR] Reclamación por épocas. Libera memoria solo cuando ningún hilo puede conservar un puntero a ella.
+\item[Linealizable] Cada operación parece ocurrir en un único instante entre su llamada y su retorno.
+\item[Nodo de ruta] Nodo cuya clave fue borrada pero que se conserva para guiar las búsquedas.
+\item[OVL] \emph{Optimistic version lock}: la versión que permite detectar cambios sin tomar un lock.
+\end{description}
+
+\section*{Referencia}
+\addcontentsline{toc}{section}{Referencia}
+N.~G. Bronson, J.~Casper, H.~Chafi y K.~Olukotun. \emph{A Practical Concurrent Binary Search Tree}. PPoPP 2010.
+
+Esta implementación se aparta del artículo en tres puntos: ante un conflicto reinicia desde la raíz en lugar de retroceder un nivel, no distingue entre crecer y encoger al validar, y reemplaza el recolector de basura por EBR.
+
+\end{document}
