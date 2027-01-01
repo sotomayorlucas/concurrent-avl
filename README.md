@@ -2,7 +2,7 @@
 
 `pavl::concurrent_avl<K, V>` — Bronson optimistic AVL in C++23.
 
-> **Status: experimental.** Concurrent use can hang; see
+> **Status: experimental.** Iteration is not a snapshot; see
 > [Known limitations](#known-limitations).
 
 Header-only template implementation of a practical lock-free-for-reads,
@@ -137,11 +137,14 @@ costs more than the extra parallelism buys.
 
 ## Known limitations
 
-- **Concurrent use can hang.** Repeated runs of the test suite on a
-  4-core box hung in roughly half of the runs or more, in several
-  different multi-threaded tests. A hung process keeps one core busy
-  and does not recover. The root cause has not been identified. Do not
-  use this in production until it is fixed.
+- **Iteration misses or repeats keys under concurrent writers.**
+  `for_each` / `range_for_each` do not validate against rotations.
+- **Residual imbalance.** After heavy concurrent writes the tree can be
+  left slightly out of AVL balance. Lookups stay correct.
+- **The test suite is therefore not fully reliable.** In 500 optimized
+  runs on a 4-core box, 35 failed: all on one of these two checks
+  (`for_each_concurrent_writes_no_crash`, `avl_balance_concurrent`).
+  None hung, and none lost or duplicated a key.
 
 ## License
 

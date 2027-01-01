@@ -84,7 +84,7 @@
 \end{center}
 \vfill
 \begin{ojo}[Estado del proyecto: experimental]
-El diseño que se explica aquí es el de Bronson et al. La implementación actual (commit \code{c951dee}) tiene dos errores de concurrencia conocidos. La sección~\ref{sec:casos} los usa como caso de estudio. Hasta que se corrijan, el árbol no debe usarse con varios hilos en producción.
+El diseño que se explica aquí es el de Bronson et al. Ya se corrigieron tres errores de concurrencia, que la sección~\ref{sec:casos} usa como caso de estudio. Quedan dos limitaciones: los recorridos no son una foto del árbol y puede quedar algún desbalance tras muchas escrituras simultáneas.
 \end{ojo}
 \end{titlepage}
 
@@ -240,7 +240,7 @@ La raíz también puede rotar, y entonces «la raíz» pasa a ser otro nodo. Par
 \end{enumerate}
 
 \begin{lstlisting}
-// Versión didáctica del protocolo correcto
+// Versión didáctica. Empieza en holder_, con una versión estable
 descend(p, pv, n, key):              // pv = versión anotada de p
   loop:
     if n == null:
@@ -409,13 +409,13 @@ t.remove(20);
 t.range_for_each(10, 30, [](const int& k, const std::string& v) { /* ... */ });
 \end{lstlisting}
 
-\section{Caso de estudio: dos errores reales}\label{sec:casos}
+\section{Caso de estudio: tres errores reales}\label{sec:casos}
 
-Ambos errores están en el código actual. Son instructivos porque cada uno viola, por muy poco, una regla de las secciones anteriores.
+Esta implementación tuvo los tres errores que siguen, ya corregidos. Son instructivos porque cada uno violaba, por muy poco, una regla de las secciones anteriores.
 
 \subsection{El cuelgue: pedir dos veces el mismo lock}
 
-Antes de rotar $n$ hay que averiguar quiénes son $y$ (su hijo) y $p$ (su padre). El código los lee sin lock, uno después del otro:
+Antes de rotar $n$ hay que averiguar quiénes son $y$ (su hijo) y $p$ (su padre). El código los lee sin lock, uno después del otro, y antes no comprobaba que fueran distintos:
 
 \begin{center}
 \begin{tabularx}{\textwidth}{@{}c>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X@{}}\toprule
@@ -433,7 +433,7 @@ El mismo nodo aparece como hijo y como padre. \code{std::lock} toma el 40, inten
 
 \subsection{La clave invisible: validar demasiado pronto}
 
-El descenso actual comprueba la versión del padre \emph{antes} de leer la del hijo, y no después:
+El descenso comprobaba la versión del padre \emph{antes} de leer la del hijo, y no después:
 
 \begin{center}
 \begin{tabularx}{\textwidth}{@{}c>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X@{}}\toprule
@@ -449,26 +449,48 @@ Es exactamente el lector perdido de la figura~\ref{fig:perdido}. Anotó la versi
 
 \textbf{Arreglo}: volver a comprobar al padre después de leer la versión del hijo, el paso 3 de la sección~\ref{sec:leer}.
 
-\subsection{La evidencia}
+\subsection{La raíz a medio rotar: empezar con una versión inestable}
 
-Se ejecutó muchas veces la suite de 37 pruebas en una máquina de 4 núcleos, con copias del código que incluían cada arreglo:
+Arreglado lo anterior, ThreadSanitizer, una herramienta que altera los tiempos de ejecución, todavía encontró claves perdidas. El descenso empezaba anotando la versión de \code{holder\_} \emph{sin mirar si tenía una bandera de cambio encendida}. En una rotación de la raíz, la bandera de \code{holder\_} es la última que se apaga:
 
 \begin{center}
-\begin{tabular}{@{}lrrrrr@{}}\toprule
+\begin{tabularx}{\textwidth}{@{}c>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X@{}}\toprule
+& \textbf{Lector} & \textbf{Escritor (rota la raíz)}\\\midrule
+1 & & enciende \code{shrinking} en \code{holder\_}\\
+2 & anota la versión de \code{holder\_}, \textbf{con la bandera encendida}, y lee la raíz vieja & \\
+3 & & mueve los punteros y estabiliza la raíz vieja\\
+4 & lee la versión de la raíz vieja: estable & \\
+5 & comprueba \code{holder\_}: sigue igual, con la bandera encendida & \\
+6 & & apaga la bandera de \code{holder\_}\\\bottomrule
+\end{tabularx}
+\end{center}
+
+El lector queda en una raíz que ya bajó, y otra vez es el lector perdido.
+
+\textbf{Arreglo}: no empezar hasta que la versión de \code{holder\_} sea estable, la misma espera que ya se aplicaba a los demás nodos.
+
+\subsection{La evidencia}
+
+Se ejecutó muchas veces la suite de 37 pruebas en una máquina de 4 núcleos. Cada celda cuenta las corridas en las que apareció ese fallo:
+
+\begin{center}
+\small\begin{tabular}{@{}lrrrrr@{}}\toprule
 Versión & Corridas & Cuelgues & Clave perdida & Desbalance & Recorrido\\
 & & & o duplicada & al final & incompleto\\\midrule
-Código actual & 20 & 7 & \multicolumn{3}{c}{\color{gris}no medido por separado}\\
+Original & 20 & 7 & \multicolumn{3}{c}{\color{gris}no medido por separado}\\
 Con el primer arreglo & 300 & 0 & 11 & 16 & 18\\
-Con los dos arreglos & 300 & 0 & 0 & 4 & 22\\\bottomrule
+Con los dos primeros & 300 & 0 & 0 & 9 & 10\\
+Con los tres & 500 & 0 & 0 & 13 & 24\\\midrule
+\multicolumn{6}{@{}l}{\emph{Con ThreadSanitizer}}\\
+Con los dos primeros & 30 & 0 & 11 & 3 & 0\\
+Con los tres & 30 & 0 & 0 & 3 & 0\\\bottomrule
 \end{tabular}
 \end{center}
 
-Cada celda cuenta corridas en las que apareció ese fallo; la suite sigue tras un fallo, así que una misma corrida podría contar en más de una columna. Además, una versión instrumentada detectó el lock repetido en 18 de 40 corridas.
-
-Cero fallos en 300 corridas es buena señal, no una demostración. Quedan dos limitaciones: algún desbalance residual, que afecta a la velocidad, y los recorridos sin validación.
+Una misma corrida puede contar en más de una columna. El tercer error no apareció en 300 corridas normales, y sí en 11 de 30 al cambiar los tiempos. Por eso, cero fallos es buena señal, pero no una demostración.
 
 \begin{idea}[La lección]
-Los dos errores tienen la misma forma: \textbf{se leyeron dos datos en momentos distintos y se los trató como si fueran simultáneos}. Al revisar código concurrente, conviene preguntar en cada par de lecturas: ¿qué pasa si todo cambia justo en el medio?
+Los tres errores tienen la misma forma: \textbf{se leyeron varios datos en momentos distintos y se los trató como si fueran simultáneos}. Al revisar código concurrente, conviene preguntar en cada par de lecturas: ¿qué pasa si todo cambia justo en el medio?
 \end{idea}
 
 \section{Ejercicios}

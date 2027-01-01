@@ -380,7 +380,7 @@ public:
     [[nodiscard]] bool contains(const Key& key) const {
         detail::cavl::ebr::guard g;
         while (true) {
-            const ovl_t holder_ovl = holder_.changeOVL.load(std::memory_order_acquire);
+            const ovl_t holder_ovl = stable_holder_ovl();
             // The descent's first "edge" is holder_.right; the parent
             // is the holder itself and its OVL is what we just captured.
             node* root = holder_.right.load(std::memory_order_acquire);
@@ -436,7 +436,7 @@ public:
     [[nodiscard]] std::optional<Value> get(const Key& key) const {
         detail::cavl::ebr::guard g;
         while (true) {
-            const ovl_t holder_ovl = holder_.changeOVL.load(std::memory_order_acquire);
+            const ovl_t holder_ovl = stable_holder_ovl();
             node* root = holder_.right.load(std::memory_order_acquire);
             std::optional<Value> out;
             const auto r = attempt_get_value(&holder_, holder_ovl, root, key, out);
@@ -458,7 +458,7 @@ public:
     bool remove(const Key& key) {
         detail::cavl::ebr::guard g;
         while (true) {
-            const ovl_t holder_ovl = holder_.changeOVL.load(std::memory_order_acquire);
+            const ovl_t holder_ovl = stable_holder_ovl();
             node* root = holder_.right.load(std::memory_order_acquire);
             const auto r = attempt_remove(&holder_, holder_ovl, root, key);
             if (r == status::retry) continue;
@@ -517,6 +517,19 @@ public:
     }
 
 private:
+    // Starting version for a descent. Must never be a "changing" value:
+    // in a root rotation the holder's flag is cleared last, so a descent
+    // that started from the in-flux version could pair the old root with
+    // its already-stable post-rotation version and still see the holder
+    // "unchanged", missing keys that moved above the old root.
+    [[nodiscard]] ovl_t stable_holder_ovl() const noexcept {
+        while (true) {
+            const ovl_t v = holder_.changeOVL.load(std::memory_order_acquire);
+            if (!detail::cavl::ovl_is_changing(v)) return v;
+            std::this_thread::yield();
+        }
+    }
+
     // attempt_get / attempt_insert / attempt_remove return one of these.
     //   found        — for contains: key present
     //   not_found    — for contains: key absent, descent ended at a null slot
@@ -541,7 +554,7 @@ private:
     // get back O(log n)).
     //
     // Parameters:
-    //   parent : the parent we just came from (nullptr at root)
+    //   parent : the parent we just came from (&holder_ at the root)
     //   pv     : the changeOVL of parent observed BEFORE following the
     //            child link to `n`. Used to detect "parent mutated
     //            between version read and child read" — Bronson's
@@ -558,12 +571,12 @@ private:
     // rotated, possibly moving `n` to a different subtree) — restart
     // from root.
     //
-    // For the first call from contains(), parent is nullptr; the check
-    // is skipped at the entry.
+    // The first call passes &holder_ as parent, with a stable version
+    // (see stable_holder_ovl), so the check applies to every edge.
     [[nodiscard]] status attempt_get(node* parent, ovl_t pv, node* n, const Key& key) const {
         while (true) {
             // Validate the (parent -> n) edge before we touch n.
-            if (parent && parent->changeOVL.load(std::memory_order_acquire) != pv) {
+            if (parent->changeOVL.load(std::memory_order_acquire) != pv) {
                 return status::retry;
             }
             if (!n) {
@@ -576,6 +589,12 @@ private:
             if (detail::cavl::ovl_is_changing(nv)) {
                 std::this_thread::yield();
                 continue;  // re-validate parent edge and re-read n.OVL
+            }
+            // Re-validate the parent edge now that nv is recorded. If n was
+            // rotated down before we read nv, its key range shrank and nv
+            // already looks stable; only the parent's version reveals it.
+            if (parent->changeOVL.load(std::memory_order_acquire) != pv) {
+                return status::retry;
             }
 
             if (!(key < n->key) && !(n->key < key)) {
@@ -615,7 +634,7 @@ private:
                                             const Key& key,
                                             std::optional<Value>& out) const {
         while (true) {
-            if (parent && parent->changeOVL.load(std::memory_order_acquire) != pv) {
+            if (parent->changeOVL.load(std::memory_order_acquire) != pv) {
                 return status::retry;
             }
             if (!n) return status::not_found;
@@ -625,6 +644,12 @@ private:
             if (detail::cavl::ovl_is_changing(nv)) {
                 std::this_thread::yield();
                 continue;
+            }
+            // Re-validate the parent edge now that nv is recorded. If n was
+            // rotated down before we read nv, its key range shrank and nv
+            // already looks stable; only the parent's version reveals it.
+            if (parent->changeOVL.load(std::memory_order_acquire) != pv) {
+                return status::retry;
             }
 
             if (!(key < n->key) && !(n->key < key)) {
@@ -740,7 +765,7 @@ private:
     bool do_insert(Key key, Value value) {
         detail::cavl::ebr::guard g;
         while (true) {
-            const ovl_t holder_ovl = holder_.changeOVL.load(std::memory_order_acquire);
+            const ovl_t holder_ovl = stable_holder_ovl();
             node* root = holder_.right.load(std::memory_order_acquire);
             const auto r = attempt_insert<Policy>(&holder_, holder_ovl, root, key, value);
             if (r == status::retry) continue;
@@ -808,6 +833,12 @@ private:
             if (detail::cavl::ovl_is_changing(nv)) {
                 std::this_thread::yield();
                 continue;
+            }
+            // Re-validate the parent edge now that nv is recorded. If n was
+            // rotated down before we read nv, its key range shrank and nv
+            // already looks stable; only the parent's version reveals it.
+            if (parent->changeOVL.load(std::memory_order_acquire) != pv) {
+                return status::retry;
             }
 
             if (!(key < n->key) && !(n->key < key)) {
@@ -896,6 +927,12 @@ private:
             if (detail::cavl::ovl_is_changing(nv)) {
                 std::this_thread::yield();
                 continue;
+            }
+            // Re-validate the parent edge now that nv is recorded. If n was
+            // rotated down before we read nv, its key range shrank and nv
+            // already looks stable; only the parent's version reveals it.
+            if (parent->changeOVL.load(std::memory_order_acquire) != pv) {
+                return status::retry;
             }
 
             if (!(key < n->key) && !(n->key < key)) {
@@ -1114,6 +1151,21 @@ private:
         return parent_of_n->lock;
     }
 
+    // Guard for every multi-node std::lock. The nodes are read without
+    // locks at different moments, so a concurrent rotation can make the
+    // same node show up twice (e.g. n's former child read again as n's
+    // parent). Passing one mutex twice to std::lock spins forever, and
+    // the post-lock validation never gets to run. Callers treat `false`
+    // as a lost race.
+    template <typename... Nodes>
+    [[nodiscard]] static bool all_distinct(const node* first, const Nodes*... rest) noexcept {
+        if constexpr (sizeof...(rest) == 0) {
+            return true;
+        } else {
+            return ((first != rest) && ...) && all_distinct(rest...);
+        }
+    }
+
     // Right-heavy rotation entry. n is right-heavy (bf > 1). Decides
     // between single rotate_left (RR case) and double rotate_right_then_left
     // (RL case) based on y = n.right's own balance.
@@ -1133,6 +1185,7 @@ private:
         if (double_case) {
             node* z = y->left.load(std::memory_order_acquire);
             if (!z) return false;
+            if (!all_distinct(p, n, y, z)) return false;
             std::lock(p_lock, n->lock, y->lock, z->lock);
             std::lock_guard<std::mutex> pl{p_lock, std::adopt_lock};
             std::lock_guard<std::mutex> nl{n->lock, std::adopt_lock};
@@ -1146,6 +1199,7 @@ private:
             do_rotate_left_under_locks(p, n, new_y);
             return true;
         }
+        if (!all_distinct(p, n, y)) return false;
         std::lock(p_lock, n->lock, y->lock);
         std::lock_guard<std::mutex> pl{p_lock, std::adopt_lock};
         std::lock_guard<std::mutex> nl{n->lock, std::adopt_lock};
@@ -1168,6 +1222,7 @@ private:
         if (double_case) {
             node* z = y->right.load(std::memory_order_acquire);
             if (!z) return false;
+            if (!all_distinct(p, n, y, z)) return false;
             std::lock(p_lock, n->lock, y->lock, z->lock);
             std::lock_guard<std::mutex> pl{p_lock, std::adopt_lock};
             std::lock_guard<std::mutex> nl{n->lock, std::adopt_lock};
@@ -1181,6 +1236,7 @@ private:
             do_rotate_right_under_locks(p, n, new_y);
             return true;
         }
+        if (!all_distinct(p, n, y)) return false;
         std::lock(p_lock, n->lock, y->lock);
         std::lock_guard<std::mutex> pl{p_lock, std::adopt_lock};
         std::lock_guard<std::mutex> nl{n->lock, std::adopt_lock};
@@ -1343,6 +1399,7 @@ private:
         };
 
         if (only_child) {
+            if (!all_distinct(p, n, only_child)) return false;
             std::lock(p->lock, n->lock, only_child->lock);
             std::lock_guard<std::mutex> pl{p->lock,           std::adopt_lock};
             std::lock_guard<std::mutex> nl{n->lock,           std::adopt_lock};
